@@ -121,6 +121,7 @@ _hidden = [
     "certifi",
     # preview playback helpers (safe on all platforms)
     "ctypes",
+    "ctypes.util",
     "threading",
     "tempfile",
     "re",

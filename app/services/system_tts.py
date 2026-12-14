@@ -234,6 +234,95 @@ _SAY_LINE = re.compile(r"^(?P<name>.+?)\s+(?P<loc>[a-z]{2,3}(?:[_-][A-Za-z0-9]+)
 # "Samantha (English (US))", "Eddy (German (Germany))" → the trailing language.
 _SAY_QUALIFIED = re.compile(r"\s*\((?:[^()]|\([^()]*\))*\)$")
 
+# AVSpeechSynthesisVoiceQuality values on macOS.
+MACOS_QUALITY_DEFAULT = 1
+MACOS_QUALITY_ENHANCED = 2
+MACOS_QUALITY_PREMIUM = 3
+
+
+def _macos_av_voice_meta() -> dict[tuple[str, str], tuple[int, str, int]]:
+    """
+    Query ``AVSpeechSynthesisVoice.speechVoices()`` via the Objective-C runtime
+    for quality (1=Default, 2=Enhanced, 3=Premium), gender ('Female' / 'Male'),
+    and voiceTraits (bit 0 = novelty voice).
+
+    Returns ``{(base_name, locale): (max_quality, gender, traits)}``.
+    Never raises: falls back to ``{}`` if AVFoundation is unavailable.
+    """
+    if sys.platform != "darwin":
+        return {}
+    try:
+        import ctypes
+        import ctypes.util
+
+        ctypes.CDLL("/System/Library/Frameworks/AVFoundation.framework/AVFoundation")
+        objc_path = ctypes.util.find_library("objc")
+        if not objc_path:
+            return {}
+        objc = ctypes.CDLL(objc_path)
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+
+        msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
+            ("objc_msgSend", objc)
+        )
+        msg_idx = ctypes.CFUNCTYPE(
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong
+        )(("objc_msgSend", objc))
+        msg_int = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(
+            ("objc_msgSend", objc)
+        )
+        msg_cstr = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(
+            ("objc_msgSend", objc)
+        )
+
+        sel_utf8 = objc.sel_registerName(b"UTF8String")
+        sel_name = objc.sel_registerName(b"name")
+        sel_lang = objc.sel_registerName(b"language")
+        sel_qual = objc.sel_registerName(b"quality")
+        sel_gend = objc.sel_registerName(b"gender")
+        sel_trts = objc.sel_registerName(b"voiceTraits")
+
+        def _ns_str(obj: int, sel: int) -> str:
+            ns = msg_ptr(obj, sel)
+            if not ns:
+                return ""
+            raw = msg_cstr(ns, sel_utf8)
+            return raw.decode("utf-8", "replace") if raw else ""
+
+        cls = objc.objc_getClass(b"AVSpeechSynthesisVoice")
+        if not cls:
+            return {}
+        arr = msg_ptr(cls, objc.sel_registerName(b"speechVoices"))
+        if not arr:
+            return {}
+        count = msg_int(arr, objc.sel_registerName(b"count"))
+        sel_at = objc.sel_registerName(b"objectAtIndex:")
+
+        out: dict[tuple[str, str], tuple[int, str, int]] = {}
+        for idx in range(max(0, count)):
+            v = msg_idx(arr, sel_at, idx)
+            if not v:
+                continue
+            raw_name = _ns_str(v, sel_name).strip()
+            base = _SAY_QUALIFIED.sub("", raw_name) or raw_name
+            locale = _ns_str(v, sel_lang).strip().replace("_", "-")
+            if not base or not locale:
+                continue
+            quality = int(msg_int(v, sel_qual))
+            g_code = int(msg_int(v, sel_gend))
+            gender = {1: "Male", 2: "Female"}.get(g_code, "")
+            traits = int(msg_int(v, sel_trts))
+            prev = out.get((base, locale))
+            if prev is None or quality > prev[0]:
+                out[(base, locale)] = (quality, gender or (prev[1] if prev else ""), traits)
+        return out
+    except Exception:  # noqa: BLE001
+        logger.debug("AVSpeechSynthesisVoice lookup unavailable", exc_info=True)
+        return {}
+
 
 def _list_macos() -> list[dict]:
     proc = subprocess.run(["say", "-v", "?"], capture_output=True, timeout=_LIST_TIMEOUT_S,
@@ -251,21 +340,66 @@ def _list_macos() -> list[dict]:
         if entry not in entries:
             entries.append(entry)
 
+    av_meta = _macos_av_voice_meta()
+
     # The id stays the name `say` lists; saved settings follow a rename via
     # current_short_name().  The picker shows "Samantha", not
     # "Samantha (English (US))" — the language is beside it already.
     voices: list[dict] = []
     for name, locale in entries:
         base = _SAY_QUALIFIED.sub("", name) or name
+        quality, gender, _traits = av_meta.get((base, locale), (MACOS_QUALITY_DEFAULT, "", 0))
+        if quality >= MACOS_QUALITY_PREMIUM:
+            tier = "Apple Premium"
+            tier_key = "premium"
+        elif quality == MACOS_QUALITY_ENHANCED:
+            tier = "Apple Enhanced"
+            tier_key = "enhanced"
+        else:
+            tier = "macOS"
+            tier_key = "standard"
         voices.append({
             "ShortName": SYSTEM_PREFIX + name,
-            "FriendlyName": f"{base} (macOS) - {locale}",
+            "FriendlyName": f"{base} ({tier}) - {locale}",
             "Locale": locale,
-            "Gender": "",
+            "Gender": gender,
             "Source": "system",
+            "Quality": tier_key,
             "_display": base,
         })
     return _dedupe_names(voices)
+
+
+def apple_premium_voices() -> list[dict]:
+    """
+    Installed macOS Enhanced / Premium system voices (``Quality`` in
+    ``{'premium', 'enhanced'}``).  Empty on non-macOS or when none are downloaded.
+    """
+    if sys.platform != "darwin":
+        return []
+    return [
+        v for v in list_system_voices()
+        if v.get("Quality") in ("premium", "enhanced")
+    ]
+
+
+def has_apple_premium_voices() -> bool:
+    return bool(apple_premium_voices())
+
+
+def open_macos_voice_settings() -> bool:
+    """Open macOS System Settings ▸ Accessibility ▸ Spoken Content."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        subprocess.Popen([
+            "open",
+            "x-apple.systempreferences:com.apple.preference.universalaccess?SpokenContent",
+        ])
+        return True
+    except OSError:
+        logger.warning("Could not open macOS Spoken Content settings", exc_info=True)
+        return False
 
 
 def _dedupe_names(voices: list[dict]) -> list[dict]:

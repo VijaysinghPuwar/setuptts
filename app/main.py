@@ -164,6 +164,12 @@ def main() -> None:
 
     window.show()
 
+    # On a fresh Mac or PC where Kokoro-82M is not yet installed, offer a
+    # one-click GUI install popup right after the window renders.
+    if os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen":
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(500, window.prompt_kokoro_if_missing)
+
     exit_code = app.exec()
     logger.info("Application exiting with code %d", exit_code)
     sys.exit(exit_code)

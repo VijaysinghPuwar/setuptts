@@ -1093,7 +1093,7 @@ def _pick_preferred_voice(
 
 def _is_local_name(short_name: str) -> bool:
     """Built-in or offline voice (see app.services.local_tts)."""
-    return short_name.startswith(("system:", "piper:", "kokoro:"))
+    return short_name.startswith(("system:", "piper:", "kokoro:", "qwen3:", "chatterbox:"))
 
 
 def _voice_short_name(voice: Any) -> str:
@@ -1113,6 +1113,12 @@ def _voice_locale(voice: Any) -> str:
         if voice.startswith("kokoro:"):
             from app.services.kokoro_tts import locale_for
             return locale_for(voice[len("kokoro:"):])
+        if voice.startswith("qwen3:"):
+            from app.services.qwen3_tts import locale_for as qwen_locale_for
+            return qwen_locale_for(voice[len("qwen3:"):])
+        if voice.startswith("chatterbox:"):
+            from app.services.chatterbox_tts import locale_for as cbox_locale_for
+            return cbox_locale_for(voice[len("chatterbox:"):])
         if voice.startswith("system:"):
             return ""
         parts = voice.split("-")

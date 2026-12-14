@@ -5,8 +5,8 @@
 <h1 align="center">SetupTTS</h1>
 
 <p align="center">
-  Turn text into MP3 audio on macOS and Windows: online Microsoft neural voices,
-  lifelike offline voices, and your computer's built-in voices.<br>
+  Turn text into MP3 audio on macOS and Windows: Kokoro-82M, Qwen3-TTS custom voice design,
+  Chatterbox narration, Apple Premium &amp; OS built-in voices, and Microsoft Edge neural voices.<br>
   Built to finish 30-hour audiobooks without losing a sentence.
 </p>
 
@@ -15,7 +15,7 @@
   <a href="../../actions/workflows/build.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/VijaysinghPuwar/setuptts/build.yml?label=build"></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-555">
   <img alt="Python" src="https://img.shields.io/badge/python-3.12-3776AB">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-935%20passing-2ea44f">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-991%20passing-2ea44f">
 </p>
 
 <p align="center">
@@ -41,17 +41,19 @@ macOS **System Settings ▸ Privacy & Security ▸ Open Anyway**; Windows **Smar
 
 ## Voices
 
-One picker, four tabs: **All · Online · Offline · Built-in**.
+One picker, four tabs: **All · Online · Offline · Built-in**, plus **Voices ▸ TTS Engines…** to manage every engine side by side.
 
-| Kind | Internet | Voices | Notes |
+| Engine | Offline | Voices | Best for |
 |---|---|---|---|
-| **Online**: Microsoft neural | Needed | 300+ in 70+ languages | Best quality; speed depends on the service |
-| **Offline HD**: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Only to download | 41 in 7 languages: US and UK English, Spanish, French, Hindi, Italian, Brazilian Portuguese | Most lifelike offline voices. First voice downloads the shared 325 MB model, then under 1 MB per voice |
-| **Offline**: [Piper](https://github.com/rhasspy/piper) | Only to download | 1 included, ~170 more in ~50 languages | Lighter (20–75 MB per voice) |
-| **Built-in**: your OS | No | Every installed system voice | Windows SAPI / OneCore voices; macOS system voices |
+| **[Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)** | Yes | 41 in 7 languages: US and UK English, Spanish, French, Hindi, Italian, Brazilian Portuguese | Fast, lightweight audio generation. First voice downloads the shared 325 MB model, then under 1 MB per voice |
+| **[Qwen3-TTS](https://huggingface.co/Qwen)** | Yes | Built-in **Cortana (Designed)** + custom **Voice Design** + preset speakers in 10 languages | Designing a custom Cortana-like voice or persona from a plain-English description |
+| **[Chatterbox TTS](https://huggingface.co/ResembleAI)** | Yes | **Narrator**, **Expressive Storyteller**, **Calm Reader** | Expressive, human-like narration |
+| **Apple Premium Voices** & OS Built-in | Yes | Every installed macOS (`AVSpeechSynthesisVoice` Premium, Enhanced, Standard) and Windows SAPI / OneCore voice | Native macOS & Windows integration with zero app download |
+| **Microsoft Edge TTS** | No | 300+ in 70+ languages | Microsoft's natural neural voices streamed online |
+| **[Piper](https://github.com/rhasspy/piper)** | Yes | 1 included, ~170 more in ~50 languages | Compact per-language offline models (20–75 MB per voice) |
 
-Offline voices are downloaded in **+ Get voices**, which lists Kokoro first, best-rated first, with a filter for Kokoro HD or Piper.
-Every download is pinned to a fixed revision and checked by SHA-256 before it is installed.
+If **Kokoro-82M** is not yet installed on your Mac or Windows PC, SetupTTS opens a one-click **Install Kokoro-82M** popup in the GUI (at startup with *"Don't ask again"*, or automatically when searching for or generating with an uninstalled Kokoro voice).
+**Qwen3-TTS** and **Chatterbox TTS** install on demand from **Voices ▸ TTS Engines…** into isolated runtimes inside SetupTTS's app-data folder (4-bit MLX Metal on Apple Silicon; PyTorch on Windows), keeping the core download small. Every Kokoro and Piper model file is pinned to a fixed revision and checked by SHA-256 before installation.
 
 ---
 
@@ -88,6 +90,8 @@ The hard part of long jobs is completeness, not speech. A book is hundreds of re
 **Offline voices**
 - **Kokoro** runs as ONNX on the same onnxruntime and espeak-ng that Piper uses, so it adds no dependencies and behaves the same on macOS and Windows. espeak-ng phonemes are mapped to Kokoro's alphabet. Text is packed into runs of about 100–250 phonemes, the model's best length. The ~0.8 s of padding the model adds around each run is trimmed, and even pauses are put back.
 - **Full-precision model.** The half-precision Kokoro model returned silent (NaN) audio for about one passage in four, so the full-precision model is used. A run that still comes back invalid is spoken in two halves instead of being left as a gap.
+- **Qwen3-TTS and Chatterbox TTS** run in isolated per-engine environments (`engines/qwen3` and `engines/chatterbox`) through persistent worker subprocesses so weights stay warm across sections. Qwen3-TTS supports natural-language **Voice Design** (including a built-in **Cortana (Designed)** preset and user-designed personas saved to `custom_voices.json`), while Chatterbox exposes tuned expressiveness profiles. Both pass through a pitch-preserving WSOLA time-stretcher so the `−50%` to `+100%` speed slider never shifts pitch.
+- **Apple Premium Voices (macOS)** query `AVSpeechSynthesisVoice` through the Objective-C runtime to surface Enhanced and Premium voices downloaded in **System Settings ▸ Accessibility ▸ Spoken Content** with their true quality badge and gender.
 - **Piper** renders two sentences at a time with the CPU cores split between them (1.75× faster on Ryan high). Long sentences are spoken a clause at a time, which avoids the garbling some voices produce on run-on text.
 - **NVIDIA GPU (Windows, beta).** An optional one-time download (~1.3 GB) adds onnxruntime-gpu with NVIDIA's CUDA 13 and cuDNN 9 libraries, every file pinned by SHA-256. In **Automatic** mode a speed check runs in a separate process, so a driver crash cannot take the app down. The card is used only when it is clearly faster. If the card fails mid-job, the job carries on on the processor.
 
@@ -110,7 +114,7 @@ flowchart TB
     subgraph Jobs["Background work"]
         JQ["JobQueue<br/>2 concurrent jobs"]
         W["TTSWorker<br/>online · QThread + asyncio"]
-        LW["LocalTTSWorker<br/>Kokoro · Piper · OS voices"]
+        LW["LocalTTSWorker<br/>Kokoro · Qwen3 · Chatterbox · Piper · OS"]
         VL["VoiceLoaderWorker"]
     end
 
@@ -298,7 +302,8 @@ app/
 ├── selftest.py          packaged-build self-test (--selftest)
 ├── config/              settings.json
 ├── models/              Voice, Job
-├── services/            tts_service (online) · kokoro_tts · piper_tts · system_tts
+├── services/            tts_service (online) · kokoro_tts · qwen3_tts · chatterbox_tts
+│                        piper_tts · system_tts · tts_engines · engine_env · audio_dsp
 │                        local_tts (routing) · gpu_accel · history_service · tts_quality
 ├── workers/             job_queue · tts_worker · local_tts_worker · chunk_store · voice_loader
 ├── ui/                  main_window · panels/ · dialogs/

@@ -221,6 +221,25 @@ class MainWindow(QMainWindow):
         self._toggle_history_action.triggered.connect(self._toggle_history)
         view_menu.addAction(self._toggle_history_action)
 
+        voices_menu = mb.addMenu("&Voices")
+        get_voices_a = QAction("Get Offline Voices…", self)
+        get_voices_a.triggered.connect(lambda: self._output_panel._open_voice_manager())
+        voices_menu.addAction(get_voices_a)
+
+        engines_a = QAction("TTS Engines…", self)
+        engines_a.triggered.connect(lambda: self._output_panel.open_engines_hub())
+        voices_menu.addAction(engines_a)
+
+        install_kokoro_a = QAction("Install Kokoro-82M…", self)
+        install_kokoro_a.triggered.connect(
+            lambda: self._output_panel.install_engine_from_gui("kokoro")
+        )
+        voices_menu.addAction(install_kokoro_a)
+
+        design_qwen_a = QAction("Design Custom Voice (Qwen3-TTS)…", self)
+        design_qwen_a.triggered.connect(lambda: self._output_panel.open_voice_designer())
+        voices_menu.addAction(design_qwen_a)
+
         help_menu = mb.addMenu("&Help")
         logs_a = QAction("Open Logs Folder", self)
         logs_a.triggered.connect(lambda: open_in_file_manager(self._paths.log_dir))
@@ -541,12 +560,30 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self) -> None:
         from app.ui.dialogs.settings_dialog import SettingsDialog
-        if SettingsDialog(self._settings, self._paths, self).exec():
+        dlg = SettingsDialog(self._settings, self._paths, self)
+        accepted = dlg.exec()
+        if getattr(dlg, "engines_changed", False):
+            self._output_panel._sync_local_voices_immediately()
+            if getattr(dlg, "selected_engine_voice", None):
+                self._output_panel._select_voice_by_short_name(dlg.selected_engine_voice)
+        if accepted:
             # The sidebar only read the save folder at startup, so a folder
             # chosen in Settings was ignored and then overwritten by the
             # sidebar's value on the next Generate.
             self._output_panel.apply_default_folder()
             self._output_panel.refresh_compression_label()
+
+    def prompt_kokoro_if_missing(self) -> bool:
+        """
+        On startup on a PC or Mac without Kokoro-82M installed, offer a
+        one-click GUI popup to install it (unless previously dismissed).
+        """
+        if self._closing or self._settings.kokoro_prompt_dismissed:
+            return False
+        from app.services import kokoro_tts
+        if kokoro_tts.is_installed():
+            return False
+        return self._output_panel.install_engine_from_gui("kokoro", startup_prompt=True)
 
     def _open_about(self) -> None:
         from app.ui.dialogs.about_dialog import AboutDialog

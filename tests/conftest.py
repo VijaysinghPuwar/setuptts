@@ -47,6 +47,24 @@ def _private_kokoro_dir(request, tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _private_engines_dir(request, tmp_path_factory, monkeypatch):
+    """Each test starts with no Qwen3-TTS or Chatterbox runtime installed."""
+    if request.node.get_closest_marker("real_local_voices"):
+        return
+    from app.services import engine_env, qwen3_tts
+
+    root = tmp_path_factory.mktemp("engines")
+    qwen_data = tmp_path_factory.mktemp("qwen3_data")
+
+    def _engines_root():
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    monkeypatch.setattr(engine_env, "engines_root", _engines_root)
+    monkeypatch.setattr(qwen3_tts, "_custom_voices_file", lambda: qwen_data / "custom_voices.json")
+
+
+@pytest.fixture(autouse=True)
 def _service_always_reachable(request, monkeypatch):
     """
     Tests inject network failures; the outage probe must not open a real

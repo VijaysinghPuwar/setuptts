@@ -171,6 +171,23 @@ def run(argv: list[str]) -> int:
             raise RuntimeError("espeak-ng produced no French phonemes")
         return f"{len(kokoro_tts.VOICES)} voices; phonemes ok"
 
+    def tts_engines_check():
+        from app.services import audio_dsp, chatterbox_tts, qwen3_tts, tts_engines
+        from app.ui.dialogs import engine_install_dialog  # noqa: F401
+
+        overviews = tts_engines.engine_overviews()
+        ids = [e.id for e in overviews]
+        if ids != ["kokoro", "qwen3", "chatterbox", "apple_premium", "online"]:
+            raise RuntimeError(f"unexpected engine list: {ids}")
+        if "cortana" not in qwen3_tts.BUILTIN_VOICES:
+            raise RuntimeError("Qwen3-TTS Cortana preset missing")
+        if "narrator" not in chatterbox_tts.VOICES:
+            raise RuntimeError("Chatterbox Narrator preset missing")
+        stretched = audio_dsp.time_stretch_pcm(b"\x00\x10" * 4800, 24000, 1.25)
+        if not stretched:
+            raise RuntimeError("WSOLA time stretch returned empty audio")
+        return f"{len(overviews)} engines registered"
+
     def kokoro_voice():
         import shutil
         import tempfile
@@ -236,6 +253,7 @@ def run(argv: list[str]) -> int:
     check("compression", compression)
     check("system_voices", system_voices)
     check("kokoro_runtime", kokoro_runtime)
+    check("tts_engines", tts_engines_check)
     if kokoro_download:
         check("kokoro_voice", kokoro_voice)
 

@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.services import kokoro_tts, piper_tts
+from app.services import chatterbox_tts, kokoro_tts, piper_tts, qwen3_tts
 from app.services.kokoro_tts import KokoroCatalogVoice
 from app.services.piper_tts import CatalogVoice
 from app.workers.thread_shutdown import stop_threads
@@ -67,11 +67,19 @@ def stop_orphans(budget_s: float = 3.0) -> None:
     if running:
         stop_threads([(type(t).__name__, t) for t in running],
                      budget_s=budget_s, min_wait_s=0.5)
+    from app.ui.dialogs.engine_install_dialog import stop_engine_install_orphans
+    stop_engine_install_orphans(budget_s=budget_s)
 
 
 _QUALITY_LABELS = {"x_low": "Basic", "low": "Good", "medium": "Better", "high": "Best"}
 
-_ENGINES = (("", "All voices"), ("kokoro", "Kokoro HD"), ("piper", "Piper"))
+_ENGINES = (
+    ("", "All voices"),
+    ("kokoro", "Kokoro HD"),
+    ("qwen3", "Qwen3-TTS"),
+    ("chatterbox", "Chatterbox"),
+    ("piper", "Piper"),
+)
 
 
 def _engine(v) -> str:
@@ -80,7 +88,7 @@ def _engine(v) -> str:
 
 def _short_name(v) -> str:
     """The row's identity: engines' keys could otherwise collide."""
-    if _engine(v) == "kokoro":
+    if _engine(v) in ("kokoro", "qwen3", "chatterbox"):
         return v.short_name
     return piper_tts.PIPER_PREFIX + v.key
 
@@ -88,12 +96,20 @@ def _short_name(v) -> str:
 def _name_of(short_name: str) -> str:
     if kokoro_tts.is_kokoro_voice(short_name):
         return kokoro_tts.display_name(short_name[len(kokoro_tts.KOKORO_PREFIX):])
+    if qwen3_tts.is_qwen3_voice(short_name):
+        return qwen3_tts.display_name(short_name[len(qwen3_tts.QWEN3_PREFIX):])
+    if chatterbox_tts.is_chatterbox_voice(short_name):
+        return chatterbox_tts.display_name(short_name[len(chatterbox_tts.CHATTERBOX_PREFIX):])
     return piper_tts.display_name(short_name[len(piper_tts.PIPER_PREFIX):])
 
 
 def _installed_short_names() -> set[str]:
-    return ({piper_tts.PIPER_PREFIX + k for k in piper_tts.installed_keys()}
-            | {kokoro_tts.KOKORO_PREFIX + k for k in kokoro_tts.installed_keys()})
+    return (
+        {piper_tts.PIPER_PREFIX + k for k in piper_tts.installed_keys()}
+        | {kokoro_tts.KOKORO_PREFIX + k for k in kokoro_tts.installed_keys()}
+        | {qwen3_tts.QWEN3_PREFIX + k for k in qwen3_tts.installed_keys()}
+        | {chatterbox_tts.CHATTERBOX_PREFIX + k for k in chatterbox_tts.installed_keys()}
+    )
 
 
 class _CatalogLoader(QThread):
@@ -161,7 +177,7 @@ def _size_label(n: int) -> str:
 
 
 class VoiceManagerDialog(QDialog):
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, initial_engine: str = "") -> None:
         super().__init__(parent)
         self.setWindowTitle("Get Voices")
         self.setMinimumSize(520, 420)
@@ -188,6 +204,10 @@ class VoiceManagerDialog(QDialog):
         self._filter_timer.timeout.connect(self._populate)
 
         self._build_ui()
+        if initial_engine:
+            idx = self._engine_combo.findData(initial_engine)
+            if idx >= 0:
+                self._engine_combo.setCurrentIndex(idx)
         self._refresh_installed()
         self._load_catalog()
 
@@ -198,16 +218,37 @@ class VoiceManagerDialog(QDialog):
         ly.setContentsMargins(20, 18, 20, 16)
         ly.setSpacing(8)
 
+        title_row = QHBoxLayout()
+        title_row.setSpacing(10)
         title = QLabel("Free offline voices")
         title.setObjectName("dialogTitle")
-        ly.addWidget(title)
+        title_row.addWidget(title)
+        title_row.addStretch()
+
+        self._design_voice_btn = QPushButton("+ Design voice")
+        self._design_voice_btn.setObjectName("headerLinkButton")
+        self._design_voice_btn.setToolTip(
+            "Design a custom voice persona (such as a Cortana-like voice) with Qwen3-TTS"
+        )
+        title_row.addWidget(self._design_voice_btn)
+
+        self._engines_hub_btn = QPushButton("Engines…")
+        self._engines_hub_btn.setObjectName("headerLinkButton")
+        self._engines_hub_btn.setToolTip(
+            "Compare and install local speech engines: Kokoro-82M, Qwen3-TTS, "
+            "Chatterbox TTS, and Apple Premium Voices"
+        )
+        title_row.addWidget(self._engines_hub_btn)
+        ly.addLayout(title_row)
 
         intro = QLabel(
             "Natural-sounding voices that run on your computer — no internet or "
             "account needed once downloaded.<br>"
-            "<b>Kokoro HD</b> — the most lifelike. The first one brings the shared "
-            "325 MB model; each one after is under 1 MB.<br>"
-            "<b>Piper</b> — lighter, in more languages. Most are 20–75 MB."
+            "<b>Kokoro HD</b> — fast, lightweight audio generation (325 MB shared model, "
+            "&lt;1 MB per voice). "
+            "<b>Qwen3-TTS</b> — custom Voice Design (Cortana-like &amp; custom prompts). "
+            "<b>Chatterbox</b> — expressive narration. "
+            "<b>Piper</b> — compact multilingual (20–75 MB)."
         )
         intro.setTextFormat(Qt.RichText)
         intro.setToolTip(
@@ -313,6 +354,8 @@ class VoiceManagerDialog(QDialog):
         self._cancel_btn.clicked.connect(self._cancel_download)
         self._retry_btn.clicked.connect(lambda: self._load_catalog(force=True))
         self._os_btn.clicked.connect(_open_os_voice_settings)
+        self._engines_hub_btn.clicked.connect(self._open_engines_hub)
+        self._design_voice_btn.clicked.connect(self._open_voice_designer)
         close.clicked.connect(self.accept)
 
     # ------------------------------------------------------------------ #
@@ -326,7 +369,11 @@ class VoiceManagerDialog(QDialog):
 
     def _load_catalog(self, force: bool = False) -> None:
         if not piper_tts.piper_available():
-            self._status.setText("Offline voices are not available in this build.")
+            self._populate()
+            self._status.setText(
+                "Kokoro / Piper ONNX runtime is not installed yet — click TTS Engines… "
+                "above to install Kokoro-82M from the GUI."
+            )
             return
         if self._kokoro and not self._catalog:
             # Kokoro's list is built in: show it while Piper's loads.
@@ -372,8 +419,16 @@ class VoiceManagerDialog(QDialog):
         installed_only = self._installed_only.isChecked()
         engine = self._engine_combo.currentData() or ""
         piper_names = {_short_name(v) for v in self._catalog}
+        # Include Qwen3-TTS and Chatterbox voices in "All voices" once installed,
+        # and always when the user specifically selects their engine filter.
+        extra_engines: list = []
+        if qwen3_tts.is_installed() or engine == "qwen3":
+            extra_engines.extend(qwen3_tts.catalog())
+        if chatterbox_tts.is_installed() or engine == "chatterbox":
+            extra_engines.extend(chatterbox_tts.catalog())
+        kokoro_rows = self._kokoro or (kokoro_tts.catalog() if engine == "kokoro" else [])
         # Installed Piper voices missing from the catalog (offline, or retired).
-        rows: list = [*self._kokoro, *self._catalog]
+        rows: list = [*kokoro_rows, *extra_engines, *self._catalog]
         for name in sorted(self._installed - piper_names):
             if not piper_tts.is_piper_voice(name):
                 continue
@@ -390,11 +445,14 @@ class VoiceManagerDialog(QDialog):
         if query:
             rows = [v for v in rows if query in v.key.lower() or query in v.language.lower()
                     or query in v.display_name.lower()
-                    or (_engine(v) == "kokoro" and query in "kokoro hd")]
-        # Installed first, then Kokoro (best-rated first), then by language.
+                    or (_engine(v) == "kokoro" and query in "kokoro hd")
+                    or (_engine(v) == "qwen3" and query in "qwen3 tts voice design cortana")
+                    or (_engine(v) == "chatterbox" and query in "chatterbox tts expressive")]
+        # Installed first, then Kokoro (best-rated first), then Qwen3/Chatterbox, then Piper.
+        engine_order = {"kokoro": 0, "qwen3": 1, "chatterbox": 2, "piper": 3}
         rows.sort(key=lambda v: (
             _short_name(v) not in self._installed,
-            _engine(v) != "kokoro",
+            engine_order.get(_engine(v), 9),
             kokoro_tts.grade_rank(v.key) if _engine(v) == "kokoro" else 0,
             v.language, v.display_name))
 
@@ -403,8 +461,11 @@ class VoiceManagerDialog(QDialog):
         busy = (_short_name(self._downloader.voice)
                 if self._downloader and self._downloader.isRunning() else None)
         model_ready = kokoro_tts.model_installed()
+        action_w = self.fontMetrics().horizontalAdvance("Downloading…") + 40
+        row_h = 34
         for r, v in enumerate(rows):
-            kokoro = _engine(v) == "kokoro"
+            eng = _engine(v)
+            kokoro = eng == "kokoro"
             name = v.display_name + (f" · {v.gender}" if v.gender else "")
             item = QTableWidgetItem(name)
             note = getattr(v, "note", "")
@@ -420,6 +481,13 @@ class VoiceManagerDialog(QDialog):
                 q_item = QTableWidgetItem(quality)
                 q_item.setToolTip("Kokoro HD voice" + (f" · rated {grade} by its authors"
                                                        if grade else ""))
+            elif eng == "qwen3":
+                mode_tag = "Voice Design" if getattr(v, "mode", "") == "design" else "CustomVoice"
+                q_item = QTableWidgetItem(f"Qwen3 · {mode_tag}")
+                q_item.setToolTip(note or "Qwen3-TTS offline neural voice")
+            elif eng == "chatterbox":
+                q_item = QTableWidgetItem("Expressive")
+                q_item.setToolTip(note or "Chatterbox TTS offline narration")
             else:
                 q_item = QTableWidgetItem(quality)
             self._table.setItem(r, _COL_QUALITY, q_item)
@@ -427,20 +495,53 @@ class VoiceManagerDialog(QDialog):
             if kokoro and not model_ready:
                 size_item.setToolTip("Includes the shared Kokoro model, downloaded once")
             self._table.setItem(r, _COL_SIZE, size_item)
-            self._table.setCellWidget(r, _COL_ACTION, self._action_button(v, busy))
+            btn = self._action_button(v, busy)
+            btn.ensurePolished()
+            hint = btn.sizeHint()
+            action_w = max(action_w, hint.width() + 32)
+            row_h = max(row_h, hint.height() + 8)
+            self._table.setCellWidget(r, _COL_ACTION, btn)
+        self._table.horizontalHeader().resizeSection(_COL_ACTION, action_w)
+        self._table.verticalHeader().setDefaultSectionSize(row_h)
         self._table.setUpdatesEnabled(True)
 
         # Typing in the search box mid-download must not wipe out the
         # download's progress line.
-        if (self._catalog or self._kokoro or self._installed) and not self._dl_name:
+        if (self._catalog or self._kokoro or self._installed or rows) and not self._dl_name:
             self._status.setText(f"{len(rows)} voices shown · {len(self._installed)} installed")
 
     def _action_button(self, v, busy: str | None) -> QWidget:
         btn = QPushButton()
         btn.setObjectName("ghostButton")
         name = _short_name(v)
+        eng = _engine(v)
+        if eng in ("qwen3", "chatterbox"):
+            if name in self._installed:
+                if eng == "qwen3" and getattr(v, "custom", False):
+                    btn.setText("Remove")
+                    btn.setObjectName("dangerGhostButton")
+                    btn.setEnabled(busy is None)
+                    btn.clicked.connect(lambda _=False, n=name: self._remove_custom_qwen(n))
+                else:
+                    btn.setText("Included")
+                    btn.setEnabled(False)
+                    btn.setToolTip(f"Included with {eng.title()} — remove the engine in TTS Engines…")
+            else:
+                btn.setText("Install…")
+                btn.setEnabled(busy is None)
+                btn.clicked.connect(
+                    lambda _=False, e=eng, n=name: self._install_managed_engine(e, n)
+                )
+            return btn
+        if eng == "kokoro" and not kokoro_tts.kokoro_available():
+            btn.setText("Install…")
+            btn.setEnabled(busy is None)
+            btn.clicked.connect(
+                lambda _=False, n=name: self._install_managed_engine("kokoro", n)
+            )
+            return btn
         if name in self._installed:
-            if _engine(v) == "piper" and piper_tts.is_bundled(v.key):
+            if eng == "piper" and piper_tts.is_bundled(v.key):
                 btn.setText("Included")
                 btn.setEnabled(False)
                 btn.setToolTip("Comes with SetupTTS")
@@ -459,6 +560,54 @@ class VoiceManagerDialog(QDialog):
             btn.setEnabled(bool(v.files) and busy is None)
             btn.clicked.connect(lambda _=False, voice=v: self._download(voice))
         return btn
+
+    def _install_managed_engine(self, engine_id: str, requested_voice: str = "") -> None:
+        from app.ui.dialogs.engine_install_dialog import EngineInstallDialog
+
+        dlg = EngineInstallDialog(engine_id, self, requested_voice=requested_voice)
+        dlg.exec()
+        if dlg.installed:
+            self.changed = True
+            self.last_installed = dlg.installed_voice
+            if kokoro_tts.kokoro_available() and not self._kokoro:
+                self._kokoro = kokoro_tts.catalog()
+            self._refresh_installed()
+            self._populate()
+
+    def _remove_custom_qwen(self, short_name: str) -> None:
+        key = short_name[len(qwen3_tts.QWEN3_PREFIX):]
+        if qwen3_tts.remove_custom_voice(key):
+            self.changed = True
+            if self.last_installed == short_name:
+                self.last_installed = None
+            self._refresh_installed()
+            self._populate()
+
+    def _open_engines_hub(self) -> None:
+        from app.ui.dialogs.engine_install_dialog import EngineHubDialog
+
+        dlg = EngineHubDialog(self)
+        dlg.exec()
+        if dlg.changed:
+            self.changed = True
+            if dlg.selected_voice:
+                self.last_installed = dlg.selected_voice
+            if kokoro_tts.kokoro_available() and not self._kokoro:
+                self._kokoro = kokoro_tts.catalog()
+            self._refresh_installed()
+            self._populate()
+
+    def _open_voice_designer(self) -> None:
+        from app.ui.dialogs.engine_install_dialog import QwenVoiceDesignDialog
+
+        dlg = QwenVoiceDesignDialog(self)
+        dlg.exec()
+        if dlg.changed:
+            self.changed = True
+            if dlg.created_voice:
+                self.last_installed = dlg.created_voice
+            self._refresh_installed()
+            self._populate()
 
     # ------------------------------------------------------------------ #
 

@@ -490,6 +490,7 @@ def test_submitted_jobs_use_the_saved_compression(qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(voice_loader.VoiceLoaderWorker, "start", lambda self: None)
     settings = _settings(tmp_path)
     settings.compression = "smallest"
+    settings.output_dir = str(tmp_path)
     panel = OutputPanel(settings=settings, history=HistoryService(tmp_path / "h.db"))
     qtbot.addWidget(panel)
     seen = {}

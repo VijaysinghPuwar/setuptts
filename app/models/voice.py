@@ -14,7 +14,7 @@ def persona_name(short_name: str) -> str:
     picker listed two identical entries that behave differently — the
     multilingual model is chunked and recovered differently on long jobs.
     """
-    if short_name and short_name.startswith(("system:", "piper:", "kokoro:")):
+    if short_name and short_name.startswith(("system:", "piper:", "kokoro:", "qwen3:", "chatterbox:")):
         from app.services.local_tts import local_display_name
         return local_display_name(short_name)
     persona = short_name.split("-")[-1] if short_name else short_name
@@ -43,7 +43,13 @@ class Voice:
 
     @property
     def source_label(self) -> str:
-        return {"system": "Built-in", "piper": "Offline", "kokoro": "Offline HD"}.get(self.source, "Online")
+        return {
+            "system": "Built-in",
+            "piper": "Offline",
+            "kokoro": "Offline HD",
+            "qwen3": "Qwen3-TTS",
+            "chatterbox": "Chatterbox",
+        }.get(self.source, "Online")
 
     @property
     def persona(self) -> str:

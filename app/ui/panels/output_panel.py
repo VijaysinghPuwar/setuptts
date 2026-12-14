@@ -92,12 +92,16 @@ from app.config.settings import AppSettings
 from app.models.job import Job, JobStatus
 from app.models.voice import Voice, persona_name
 from app.services.local_tts import (
+    SOURCE_CHATTERBOX,
     SOURCE_KOKORO,
     SOURCE_ONLINE,
     SOURCE_PIPER,
+    SOURCE_QWEN3,
     SOURCE_SYSTEM,
+    list_local_voices,
     source_of,
 )
+from app.services import tts_engines
 from app.services.history_service import HistoryService
 from app.services.system_tts import current_short_name
 from app.services.tts_quality import (
@@ -373,8 +377,8 @@ class OutputPanel(QWidget):
         self._get_voices_btn = QPushButton("+ Get voices")
         self._get_voices_btn.setObjectName("headerLinkButton")
         self._get_voices_btn.setToolTip(
-            "Download free offline voices that work without internet,\n"
-            "including lifelike Kokoro HD voices")
+            "Download and manage offline voices and local TTS engines\n"
+            "(Kokoro-82M, Qwen3-TTS, Chatterbox TTS, and Piper)")
         hdr.addWidget(self._get_voices_btn)
         ly.addLayout(hdr)
 
@@ -487,6 +491,13 @@ class OutputPanel(QWidget):
         self._retry_voices_btn.setObjectName("ghostButton")
         self._retry_voices_btn.hide()
         ly.addWidget(self._retry_voices_btn, alignment=Qt.AlignLeft)
+
+        self._pending_install_engine = ""
+        self._pending_install_voice = ""
+        self._install_engine_btn = QPushButton("Install Kokoro-82M…")
+        self._install_engine_btn.setObjectName("ghostButton")
+        self._install_engine_btn.hide()
+        ly.addWidget(self._install_engine_btn, alignment=Qt.AlignLeft)
 
 
         return card
@@ -790,6 +801,7 @@ class OutputPanel(QWidget):
         self._generate_btn.clicked.connect(self._on_generate)
         self._resume_job_btn.clicked.connect(self._on_resume_saved_job)
         self._retry_voices_btn.clicked.connect(self._start_voice_load)
+        self._install_engine_btn.clicked.connect(self._on_install_engine_clicked)
 
         # Preview
         self._preview_btn.clicked.connect(self._on_preview)
@@ -1029,12 +1041,20 @@ class OutputPanel(QWidget):
         if not self._filtered_voices:
             source = self._current_source_filter()
             kinds = _TAB_SOURCES.get(source, (source,))
+            query_engine = tts_engines.engine_for_search_query(self._search_edit.text())
             if source == SOURCE_PIPER and not any(v.source in kinds for v in self._all_voices):
                 empty = "No offline voices yet — click + Get voices"
+                self._show_install_engine_prompt(query_engine or "kokoro")
+            elif query_engine:
+                engine_title = _ENGINE_INSTALL_TITLES.get(query_engine, query_engine)
+                empty = f"{engine_title} is not installed — click Install below"
+                self._show_install_engine_prompt(query_engine)
             elif source and not any(v.source in kinds for v in self._all_voices):
                 empty = "No voices of this kind on this computer"
+                self._hide_install_engine_prompt()
             else:
                 empty = "No voices match your search"
+                self._hide_install_engine_prompt()
             self._voice_combo.addItem(empty)
             self._voice_combo.setEnabled(False)
             self._preview_btn.setEnabled(False)
@@ -1102,6 +1122,14 @@ class OutputPanel(QWidget):
             f"{total} voices" if total == all_n else f"{total} of {all_n} voices"
         )
         self._preview_btn.setEnabled(True)
+        query_engine = tts_engines.engine_for_search_query(self._search_edit.text())
+        missing_saved = tts_engines.missing_engine_for_voice(saved_voice)
+        if query_engine:
+            self._show_install_engine_prompt(query_engine)
+        elif missing_saved:
+            self._show_install_engine_prompt(missing_saved, requested_voice=saved_voice)
+        else:
+            self._hide_install_engine_prompt()
         # Signals were blocked while rebuilding, so refresh what depends on
         # the visible selection — but don't save it: a search or filter that
         # hides the saved voice is not the user choosing another one, and
@@ -1165,7 +1193,117 @@ class OutputPanel(QWidget):
                 self._settings.source_filter = SOURCE_PIPER
                 self._source_buttons[SOURCE_PIPER].setChecked(True)
                 self._settings.language_filter = ""
+            self._sync_local_voices_immediately()
             self._start_voice_load()
+
+    def _show_install_engine_prompt(self, engine_id: str, *, requested_voice: str = "") -> None:
+        self._pending_install_engine = engine_id
+        self._pending_install_voice = requested_voice
+        title = _ENGINE_INSTALL_TITLES.get(engine_id, engine_id)
+        if engine_id == "apple_premium":
+            self._install_engine_btn.setText(f"Get {title}…")
+        else:
+            self._install_engine_btn.setText(f"Install {title}…")
+        self._install_engine_btn.show()
+
+    def _hide_install_engine_prompt(self) -> None:
+        self._pending_install_engine = ""
+        self._pending_install_voice = ""
+        self._install_engine_btn.hide()
+
+    def _on_install_engine_clicked(self) -> None:
+        if self._pending_install_engine:
+            self.install_engine_from_gui(
+                self._pending_install_engine,
+                requested_voice=self._pending_install_voice or None,
+            )
+
+    def _sync_local_voices_immediately(self) -> None:
+        """Merge current installed local voices into _all_voices without waiting on network."""
+        online = [v for v in self._all_voices if not v.is_local]
+        local = [Voice.from_edge_dict(d) for d in list_local_voices() if d.get("ShortName")]
+        self._on_voices_loaded(online + local)
+
+    def install_engine_from_gui(
+        self,
+        engine_id: str = "kokoro",
+        *,
+        requested_voice: str | None = None,
+        startup_prompt: bool = False,
+    ) -> bool:
+        """
+        Show the GUI installation popup for *engine_id* and immediately activate
+        the installed voice when successful.
+        """
+        from app.ui.dialogs.engine_install_dialog import EngineInstallDialog
+
+        dlg = EngineInstallDialog(
+            engine_id,
+            self,
+            requested_voice=requested_voice,
+            startup_prompt=startup_prompt,
+        )
+        dlg.exec()
+        if dlg.dont_ask_again:
+            self._settings.kokoro_prompt_dismissed = True
+            self._settings.save()
+        if not dlg.installed:
+            return False
+
+        target = dlg.installed_voice or requested_voice
+        if target:
+            self._settings.voice = target
+            if self._search_edit.text().strip():
+                self._search_edit.blockSignals(True)
+                self._search_edit.clear()
+                self._search_edit.blockSignals(False)
+            if not target.startswith("system:"):
+                self._settings.source_filter = SOURCE_PIPER
+                self._source_buttons[SOURCE_PIPER].setChecked(True)
+            self._settings.language_filter = ""
+        self._sync_local_voices_immediately()
+        if target:
+            self._select_voice_by_short_name(target)
+        self.status_message.emit(
+            f"{_ENGINE_INSTALL_TITLES.get(engine_id, engine_id)} is installed and ready"
+        )
+        return True
+
+    def ensure_voice_engine_installed(self, short_name: str | None) -> bool:
+        """
+        If *short_name* requires a local engine or voice that is not yet
+        available on this PC or Mac, pop up the GUI installer first.
+        """
+        missing = tts_engines.missing_engine_for_voice(short_name)
+        if missing is None:
+            return True
+        return self.install_engine_from_gui(missing, requested_voice=short_name)
+
+    def open_engines_hub(self) -> None:
+        from app.ui.dialogs.engine_install_dialog import EngineHubDialog
+
+        dlg = EngineHubDialog(self)
+        dlg.exec()
+        if dlg.changed:
+            if dlg.selected_voice:
+                self._settings.voice = dlg.selected_voice
+                self._settings.language_filter = ""
+            self._sync_local_voices_immediately()
+            if dlg.selected_voice:
+                self._select_voice_by_short_name(dlg.selected_voice)
+
+    def open_voice_designer(self) -> None:
+        from app.ui.dialogs.engine_install_dialog import QwenVoiceDesignDialog
+
+        dlg = QwenVoiceDesignDialog(self)
+        dlg.exec()
+        if dlg.changed:
+            if dlg.created_voice:
+                self._settings.voice = dlg.created_voice
+                self._settings.language_filter = ""
+            self._sync_local_voices_immediately()
+            if dlg.created_voice:
+                self._select_voice_by_short_name(dlg.created_voice)
 
     def _refresh_voice_guidance(self) -> None:
         if not self._all_voices:
@@ -1339,6 +1477,9 @@ class OutputPanel(QWidget):
             if not old.wait(1_000):
                 self._keep_until_finished(old)
         voice = self.get_selected_voice()
+        if not self.ensure_voice_engine_installed(voice):
+            return
+        voice = self.get_selected_voice()
         rate  = self.get_rate_string()
         self._preview_btn.hide()
         self._stop_preview_btn.show()
@@ -1395,18 +1536,28 @@ class OutputPanel(QWidget):
             return
 
         if not self._has_visible_voice():
-            # Voices still loading, failed to load, or filtered down to none:
-            # get_selected_voice() would fall back to the saved voice, which
-            # the user cannot see.
-            logger.info("Generate blocked: no voice selected in the picker")
-            QMessageBox.information(
-                self, "Choose a Voice",
-                "No voice is selected.\n\nWait for the voice list to load (or "
-                "click Retry if it failed), and make sure the language, gender "
-                "and search filters show at least one voice.",
-            )
-            return
+            if self._pending_install_engine:
+                if not self.install_engine_from_gui(
+                    self._pending_install_engine,
+                    requested_voice=self._pending_install_voice or None,
+                ):
+                    return
+            if not self._has_visible_voice():
+                # Voices still loading, failed to load, or filtered down to none:
+                # get_selected_voice() would fall back to the saved voice, which
+                # the user cannot see.
+                logger.info("Generate blocked: no voice selected in the picker")
+                QMessageBox.information(
+                    self, "Choose a Voice",
+                    "No voice is selected.\n\nWait for the voice list to load (or "
+                    "click Retry if it failed), and make sure the language, gender "
+                    "and search filters show at least one voice.",
+                )
+                return
 
+        voice = self.get_selected_voice()
+        if not self.ensure_voice_engine_installed(voice):
+            return
         voice        = self.get_selected_voice()
         output_path  = self.get_output_path()
         rate         = self.get_rate_string()
@@ -1716,6 +1867,8 @@ class OutputPanel(QWidget):
             output_path = Path(chosen)
 
         voice = candidate.voice
+        if not self.ensure_voice_engine_installed(voice):
+            return
         self._select_voice_by_short_name(voice)
         self._filename_edit.setText(output_path.name)
         self._set_folder_text(str(output_path.parent))
@@ -2482,29 +2635,55 @@ def _field_label(text: str) -> QLabel:
     return lbl
 
 
+_ENGINE_INSTALL_TITLES = {
+    "kokoro": "Kokoro-82M",
+    "qwen3": "Qwen3-TTS",
+    "chatterbox": "Chatterbox TTS",
+    "apple_premium": "Apple Premium Voices",
+}
+
 _SOURCE_TABS = (
     ("", "All", "Every voice"),
     (SOURCE_ONLINE, "Online", "Microsoft neural voices — best quality, need internet"),
     (SOURCE_PIPER, "Offline",
-     "Offline neural voices (Kokoro HD and Piper) — natural sound, no internet needed"),
-    (SOURCE_SYSTEM, "Built-in", "Voices built into your computer (Cortana, David, Zira…)"),
+     "Offline neural voices (Kokoro-82M, Qwen3-TTS, Chatterbox and Piper) — no internet needed"),
+    (SOURCE_SYSTEM, "Built-in", "Voices built into your computer (Apple Premium, Cortana, David…)"),
 )
-#: The Offline tab lists both offline engines.
-_TAB_SOURCES = {SOURCE_PIPER: (SOURCE_PIPER, SOURCE_KOKORO)}
-_SOURCE_ORDER = {SOURCE_ONLINE: 0, SOURCE_KOKORO: 1, SOURCE_PIPER: 2, SOURCE_SYSTEM: 3}
+#: The Offline tab lists every offline neural engine.
+_TAB_SOURCES = {
+    SOURCE_PIPER: (SOURCE_PIPER, SOURCE_KOKORO, SOURCE_QWEN3, SOURCE_CHATTERBOX),
+}
+_SOURCE_ORDER = {
+    SOURCE_ONLINE: 0,
+    SOURCE_KOKORO: 1,
+    SOURCE_QWEN3: 2,
+    SOURCE_CHATTERBOX: 3,
+    SOURCE_PIPER: 4,
+    SOURCE_SYSTEM: 5,
+}
 _SOURCE_HEADERS = {
     SOURCE_ONLINE: "Microsoft Online",
     SOURCE_KOKORO: "Offline HD (Kokoro)",
+    SOURCE_QWEN3: "Qwen3-TTS (Voice Design)",
+    SOURCE_CHATTERBOX: "Chatterbox TTS",
     SOURCE_PIPER: "Offline Neural",
     SOURCE_SYSTEM: "Built into this computer",
 }
 _SOURCE_NOTES = {
-    SOURCE_ONLINE: "Online voice · needs internet",
-    SOURCE_KOKORO: "Offline HD voice (Kokoro) · runs on this computer, no internet needed",
-    SOURCE_PIPER: "Offline voice · runs on this computer, no internet needed",
-    SOURCE_SYSTEM: "Built-in voice · works offline",
+    SOURCE_ONLINE: "Online voice (Microsoft Edge TTS) · needs internet",
+    SOURCE_KOKORO: "Offline HD voice (Kokoro-82M) · fast, lightweight local generation",
+    SOURCE_QWEN3: "Offline voice (Qwen3-TTS) · custom Voice Design & multilingual speakers",
+    SOURCE_CHATTERBOX: "Offline voice (Chatterbox TTS) · expressive, human-like narration",
+    SOURCE_PIPER: "Offline voice (Piper) · runs on this computer, no internet needed",
+    SOURCE_SYSTEM: "Built-in OS voice · native integration, works offline",
 }
-_SOURCE_TAGS = {SOURCE_KOKORO: "Offline HD", SOURCE_PIPER: "Offline", SOURCE_SYSTEM: "Built-in"}
+_SOURCE_TAGS = {
+    SOURCE_KOKORO: "Offline HD",
+    SOURCE_QWEN3: "Qwen3-TTS",
+    SOURCE_CHATTERBOX: "Chatterbox",
+    SOURCE_PIPER: "Offline",
+    SOURCE_SYSTEM: "Built-in",
+}
 
 
 def _kokoro_rank(short_name: str) -> int:

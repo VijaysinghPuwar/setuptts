@@ -191,6 +191,40 @@ def kokoro_available() -> bool:
     return piper_tts.piper_available()
 
 
+def is_installed() -> bool:
+    """True when the Kokoro runtime and at least one verified voice + model exist."""
+    return kokoro_available() and bool(installed_keys())
+
+
+def voice_installed(short_name_or_key: str) -> bool:
+    """True when *short_name_or_key* and the shared Kokoro model are ready on disk."""
+    if not kokoro_available():
+        return False
+    key = (short_name_or_key[len(KOKORO_PREFIX):]
+           if short_name_or_key.startswith(KOKORO_PREFIX) else short_name_or_key)
+    return key in installed_keys()
+
+
+def sweep_stale_parts(max_age_s: float) -> int:
+    """Remove abandoned ``*.part`` downloads older than *max_age_s*."""
+    cutoff = time.time() - max_age_s
+    removed = 0
+    try:
+        root = AppPaths().data_dir / "kokoro"
+        if not root.exists():
+            return 0
+        for part in root.rglob("*.part"):
+            try:
+                if part.stat().st_mtime < cutoff:
+                    part.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                continue
+    except OSError:
+        return 0
+    return removed
+
+
 def user_dir() -> Path:
     d = AppPaths().data_dir / "kokoro"
     (d / "voices").mkdir(parents=True, exist_ok=True)

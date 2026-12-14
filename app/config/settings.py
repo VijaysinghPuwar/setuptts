@@ -42,6 +42,8 @@ _DEFAULTS: dict[str, Any] = {
     # True once the user has picked a compression level in Settings, so a
     # later change of default never overrides their choice.
     "compression_user_set": False,
+    # True once the user dismisses the startup Kokoro-82M installation prompt.
+    "kokoro_prompt_dismissed": False,
 }
 
 GPU_MODES = ("auto", "gpu", "cpu")
@@ -284,6 +286,14 @@ class AppSettings:
     @compression_user_set.setter
     def compression_user_set(self, value: bool) -> None:
         self._data["compression_user_set"] = bool(value)
+
+    @property
+    def kokoro_prompt_dismissed(self) -> bool:
+        return bool(self._data.get("kokoro_prompt_dismissed", False))
+
+    @kokoro_prompt_dismissed.setter
+    def kokoro_prompt_dismissed(self, value: bool) -> None:
+        self._data["kokoro_prompt_dismissed"] = bool(value)
 
     def rate_string(self) -> str:
         """Return rate as edge_tts expects: '+5%' or '-10%'."""

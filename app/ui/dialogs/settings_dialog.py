@@ -52,6 +52,8 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._settings = settings
         self._paths = paths or AppPaths()
+        self.engines_changed = False
+        self.selected_engine_voice: str | None = None
         self.setWindowTitle(f"Settings — {APP_NAME} {APP_VERSION}")
         self.setMinimumWidth(520)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
@@ -126,6 +128,17 @@ class SettingsDialog(QDialog):
             "example an English voice for Hindi text), switch to the "
             "recommended voice instead of asking first."
         ))
+
+        engines_btn = QPushButton("TTS Engines…")
+        engines_btn.setToolTip(
+            "Install or manage Kokoro-82M, Qwen3-TTS, Chatterbox TTS, and "
+            "Apple Premium Voices"
+        )
+        engines_btn.clicked.connect(self._open_engines_dialog)
+        engines_row = QHBoxLayout()
+        engines_row.addWidget(engines_btn)
+        engines_row.addStretch()
+        root.addLayout(engines_row)
 
         # ── Audio file size ────────────────────────────────────────── #
         root.addWidget(self._section_title("Audiobook compression"))
@@ -289,6 +302,16 @@ class SettingsDialog(QDialog):
         dialog = GpuDialog(self._settings, self)
         dialog.exec()
         self._refresh_gpu_status()
+
+    def _open_engines_dialog(self) -> None:
+        from app.ui.dialogs.engine_install_dialog import EngineHubDialog
+
+        dialog = EngineHubDialog(self)
+        dialog.exec()
+        if dialog.changed:
+            self.engines_changed = True
+            if dialog.selected_voice:
+                self.selected_engine_voice = dialog.selected_voice
 
     # ------------------------------------------------------------------ #
     # Log shortcuts                                                        #

@@ -1,6 +1,6 @@
 """
-Voices that run on this computer: OS built-in voices, offline Piper voices and
-offline HD Kokoro voices.
+Voices that run on this computer: OS built-in voices, offline Piper voices,
+offline HD Kokoro-82M voices, Qwen3-TTS voices, and Chatterbox TTS voices.
 
 Every engine exposes the same small synthesizer interface —
 ``synthesize(text, rate) -> bytes`` (16-bit mono PCM at ``sample_rate``),
@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Protocol
 
-from app.services import kokoro_tts, piper_tts, system_tts
+from app.services import chatterbox_tts, kokoro_tts, piper_tts, qwen3_tts, system_tts
 from app.utils.file_ops import replace_with_retry
 from app.utils.output_paths import next_free_path
 
@@ -29,6 +29,8 @@ SOURCE_ONLINE = "online"
 SOURCE_SYSTEM = "system"
 SOURCE_PIPER = "piper"
 SOURCE_KOKORO = "kokoro"
+SOURCE_QWEN3 = "qwen3"
+SOURCE_CHATTERBOX = "chatterbox"
 
 
 class LocalSynthesizer(Protocol):
@@ -39,13 +41,23 @@ class LocalSynthesizer(Protocol):
     def close(self) -> None: ...
 
 
-CANCELLED_ERRORS = (system_tts.SystemSpeechCancelled, piper_tts.PiperCancelled,
-                    kokoro_tts.KokoroCancelled)
+CANCELLED_ERRORS = (
+    system_tts.SystemSpeechCancelled,
+    piper_tts.PiperCancelled,
+    kokoro_tts.KokoroCancelled,
+    qwen3_tts.Qwen3Cancelled,
+    chatterbox_tts.ChatterboxCancelled,
+)
 
 
 def is_local_voice(short_name: str | None) -> bool:
-    return (system_tts.is_system_voice(short_name) or piper_tts.is_piper_voice(short_name)
-            or kokoro_tts.is_kokoro_voice(short_name))
+    return (
+        system_tts.is_system_voice(short_name)
+        or piper_tts.is_piper_voice(short_name)
+        or kokoro_tts.is_kokoro_voice(short_name)
+        or qwen3_tts.is_qwen3_voice(short_name)
+        or chatterbox_tts.is_chatterbox_voice(short_name)
+    )
 
 
 def source_of(short_name: str | None) -> str:
@@ -55,6 +67,10 @@ def source_of(short_name: str | None) -> str:
         return SOURCE_PIPER
     if kokoro_tts.is_kokoro_voice(short_name):
         return SOURCE_KOKORO
+    if qwen3_tts.is_qwen3_voice(short_name):
+        return SOURCE_QWEN3
+    if chatterbox_tts.is_chatterbox_voice(short_name):
+        return SOURCE_CHATTERBOX
     return SOURCE_ONLINE
 
 
@@ -65,6 +81,10 @@ def local_display_name(short_name: str) -> str:
         return piper_tts.display_name(short_name[len(piper_tts.PIPER_PREFIX):])
     if kokoro_tts.is_kokoro_voice(short_name):
         return kokoro_tts.display_name(short_name[len(kokoro_tts.KOKORO_PREFIX):])
+    if qwen3_tts.is_qwen3_voice(short_name):
+        return qwen3_tts.display_name(short_name[len(qwen3_tts.QWEN3_PREFIX):])
+    if chatterbox_tts.is_chatterbox_voice(short_name):
+        return chatterbox_tts.display_name(short_name[len(chatterbox_tts.CHATTERBOX_PREFIX):])
     return short_name
 
 
@@ -74,6 +94,10 @@ def local_locale(short_name: str) -> str:
         return short_name[len(piper_tts.PIPER_PREFIX):].split("-")[0].replace("_", "-")
     if kokoro_tts.is_kokoro_voice(short_name):
         return kokoro_tts.locale_for(short_name[len(kokoro_tts.KOKORO_PREFIX):])
+    if qwen3_tts.is_qwen3_voice(short_name):
+        return qwen3_tts.locale_for(short_name[len(qwen3_tts.QWEN3_PREFIX):])
+    if chatterbox_tts.is_chatterbox_voice(short_name):
+        return chatterbox_tts.locale_for(short_name[len(chatterbox_tts.CHATTERBOX_PREFIX):])
     return ""
 
 
@@ -84,20 +108,26 @@ def make_synthesizer(short_name: str) -> LocalSynthesizer:
         return piper_tts.PiperSynthesizer(short_name)
     if kokoro_tts.is_kokoro_voice(short_name):
         return kokoro_tts.KokoroSynthesizer(short_name)
+    if qwen3_tts.is_qwen3_voice(short_name):
+        return qwen3_tts.Qwen3Synthesizer(short_name)
+    if chatterbox_tts.is_chatterbox_voice(short_name):
+        return chatterbox_tts.ChatterboxSynthesizer(short_name)
     raise ValueError(f"Not a local voice: {short_name}")
 
 
 def list_local_voices() -> list[dict]:
     """Every installed local voice (never raises)."""
     voices = []
-    try:
-        voices.extend(kokoro_tts.list_kokoro_voices())
-    except Exception:  # noqa: BLE001
-        logger.warning("Listing Kokoro voices failed", exc_info=True)
-    try:
-        voices.extend(piper_tts.list_piper_voices())
-    except Exception:  # noqa: BLE001
-        logger.warning("Listing Piper voices failed", exc_info=True)
+    for name, loader in (
+        ("Kokoro", kokoro_tts.list_kokoro_voices),
+        ("Qwen3-TTS", qwen3_tts.list_qwen3_voices),
+        ("Chatterbox TTS", chatterbox_tts.list_chatterbox_voices),
+        ("Piper", piper_tts.list_piper_voices),
+    ):
+        try:
+            voices.extend(loader())
+        except Exception:  # noqa: BLE001
+            logger.warning("Listing %s voices failed", name, exc_info=True)
     voices.extend(system_tts.list_system_voices())
     return voices
 
@@ -136,7 +166,13 @@ def sweep_stale_files(max_age_s: float = 24 * 3600) -> None:
     still in use is touched far more often than once a day, so only files
     older than *max_age_s* go.  Best effort; never raises.
     """
-    for sweep in (system_tts.sweep_stale_temp_dirs, piper_tts.sweep_stale_parts):
+    for sweep in (
+        system_tts.sweep_stale_temp_dirs,
+        piper_tts.sweep_stale_parts,
+        kokoro_tts.sweep_stale_parts,
+        qwen3_tts.sweep_stale_temp_dirs,
+        chatterbox_tts.sweep_stale_temp_dirs,
+    ):
         try:
             sweep(max_age_s)
         except Exception:  # noqa: BLE001 - housekeeping must not break startup

@@ -129,6 +129,7 @@ _hidden = [
     "ssl",
     "certifi",
     "ctypes",
+    "ctypes.util",
     "threading",
     "tempfile",
     "re",
