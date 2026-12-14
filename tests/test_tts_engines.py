@@ -615,7 +615,7 @@ def test_engine_hub_and_get_voices_integration(qapp, qtbot, monkeypatch):
 # 7. Layout, dark-theme, and wider-font clipping audit                #
 # ------------------------------------------------------------------ #
 
-@pytest.mark.parametrize("scale", [1.0, 1.3, 1.6])
+@pytest.mark.parametrize("scale", [1.0, 1.3, 1.6, 2.0, 2.5])
 def test_new_dialogs_never_clip_or_use_light_theme_colours(qapp, qtbot, monkeypatch, scale):
     from app.ui.dialogs import engine_install_dialog as eid
     from app.ui.dialogs import voice_manager_dialog as vmd

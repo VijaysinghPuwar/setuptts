@@ -222,6 +222,7 @@ class VoiceManagerDialog(QDialog):
         title_row.setSpacing(10)
         title = QLabel("Free offline voices")
         title.setObjectName("dialogTitle")
+        title.setWordWrap(True)
         title_row.addWidget(title)
         title_row.addStretch()
 
@@ -496,11 +497,11 @@ class VoiceManagerDialog(QDialog):
                 size_item.setToolTip("Includes the shared Kokoro model, downloaded once")
             self._table.setItem(r, _COL_SIZE, size_item)
             btn = self._action_button(v, busy)
+            self._table.setCellWidget(r, _COL_ACTION, btn)
             btn.ensurePolished()
             hint = btn.sizeHint()
             action_w = max(action_w, hint.width() + 32)
             row_h = max(row_h, hint.height() + 8)
-            self._table.setCellWidget(r, _COL_ACTION, btn)
         self._table.horizontalHeader().resizeSection(_COL_ACTION, action_w)
         self._table.verticalHeader().setDefaultSectionSize(row_h)
         self._table.setUpdatesEnabled(True)
@@ -509,6 +510,23 @@ class VoiceManagerDialog(QDialog):
         # download's progress line.
         if (self._catalog or self._kokoro or self._installed or rows) and not self._dl_name:
             self._status.setText(f"{len(rows)} voices shown · {len(self._installed)} installed")
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        from app.ui.dialogs.engine_install_dialog import _fit_dialog_to_contents
+
+        super().showEvent(event)
+        action_w = self.fontMetrics().horizontalAdvance("Downloading…") + 40
+        row_h = 34
+        for r in range(self._table.rowCount()):
+            w = self._table.cellWidget(r, _COL_ACTION)
+            if w is not None:
+                w.ensurePolished()
+                hint = w.sizeHint()
+                action_w = max(action_w, hint.width() + 32)
+                row_h = max(row_h, hint.height() + 8)
+        self._table.horizontalHeader().resizeSection(_COL_ACTION, action_w)
+        self._table.verticalHeader().setDefaultSectionSize(row_h)
+        _fit_dialog_to_contents(self)
 
     def _action_button(self, v, busy: str | None) -> QWidget:
         btn = QPushButton()

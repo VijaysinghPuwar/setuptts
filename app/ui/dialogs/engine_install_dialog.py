@@ -67,6 +67,42 @@ def stop_engine_install_orphans(budget_s: float = 3.0) -> None:
         stop_threads([(type(t).__name__, t) for t in running], budget_s=budget_s, min_wait_s=0.5)
 
 
+def _fit_dialog_to_contents(dialog: QDialog) -> None:
+    """
+    Size *dialog* to fit its polished widgets without using ``QWidget.adjustSize()``.
+
+    Qt's ``QWidget.adjustSize()`` clamps top-level windows to 2/3 of the active
+    screen (533 px on an 800x800 headless/offscreen display), and on Windows
+    ``QPushButton.minimumSizeHint()`` can be narrower than ``sizeHint()``,
+    squeezing footer buttons below their label width.  Pinning each non-table
+    button's minimum size to its polished ``sizeHint()`` and expanding the
+    dialog to ``sizeHint()`` keeps every control unclipped across Windows and
+    macOS font scales.
+    """
+    for btn in dialog.findChildren(QPushButton):
+        parent = btn.parentWidget()
+        in_table = False
+        while parent is not None and parent is not dialog:
+            if isinstance(parent, QTableWidget):
+                in_table = True
+                break
+            parent = parent.parentWidget()
+        if in_table:
+            continue
+        btn.setMinimumSize(0, 0)
+        btn.ensurePolished()
+        btn.setMinimumSize(btn.sizeHint())
+
+    layout = dialog.layout()
+    if layout is not None:
+        layout.activate()
+    target = dialog.size().expandedTo(dialog.sizeHint()).expandedTo(dialog.minimumSizeHint())
+    if layout is not None:
+        target = target.expandedTo(layout.totalMinimumSize())
+    if target != dialog.size():
+        dialog.resize(target)
+
+
 def _friendly_install_error(exc: BaseException) -> str:
     import socket
     import urllib.error
@@ -268,10 +304,21 @@ class EngineInstallDialog(QDialog):
 
         # Starter voice selector for Kokoro-82M.
         self._voice_combo: QComboBox | None = None
+        self._browse_all_btn: QPushButton | None = None
         if self._engine_id == "kokoro":
+            pick_row = QHBoxLayout()
+            pick_row.setSpacing(8)
             pick_lbl = QLabel("Starter voice to install")
             pick_lbl.setObjectName("dialogFieldLabel")
-            ly.addWidget(pick_lbl)
+            pick_row.addWidget(pick_lbl)
+            pick_row.addStretch()
+
+            self._browse_all_btn = QPushButton("All 41 voices…")
+            self._browse_all_btn.setObjectName("headerLinkButton")
+            self._browse_all_btn.setToolTip("Browse all 41 Kokoro-82M voices in 7 languages")
+            self._browse_all_btn.clicked.connect(self._open_all_voices)
+            pick_row.addWidget(self._browse_all_btn)
+            ly.addLayout(pick_row)
 
             combo = QComboBox()
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -344,16 +391,6 @@ class EngineInstallDialog(QDialog):
         ly.addSpacing(4)
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
-
-        if self._engine_id == "kokoro":
-            self._browse_all_btn = QPushButton("All 41 voices…")
-            self._browse_all_btn.setObjectName("quietGhostButton")
-            self._browse_all_btn.setToolTip("Browse all 41 Kokoro-82M voices in 7 languages")
-            self._browse_all_btn.clicked.connect(self._open_all_voices)
-            btn_row.addWidget(self._browse_all_btn)
-        else:
-            self._browse_all_btn = None
-
         btn_row.addStretch()
 
         self._cancel_btn = QPushButton("Not Now" if self._startup_prompt else "Cancel")
@@ -387,7 +424,11 @@ class EngineInstallDialog(QDialog):
             btn_row.addWidget(self._install_btn)
 
         ly.addLayout(btn_row)
-        self.adjustSize()
+        _fit_dialog_to_contents(self)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        _fit_dialog_to_contents(self)
 
     def _description_html(self, noun: str) -> str:
         if self._engine_id == "kokoro":
@@ -523,6 +564,7 @@ class EngineInstallDialog(QDialog):
         self._install_btn.setEnabled(False)
         self._install_btn.setText("Installing…")
         self._cancel_btn.setText("Cancel")
+        _fit_dialog_to_contents(self)
         self._progress.setValue(0)
         self._progress.show()
         self._status_lbl.setObjectName("dialogFieldLabel")
@@ -584,6 +626,7 @@ class EngineInstallDialog(QDialog):
         }
         self._install_btn.setText(label_map.get(self._engine_id, "Retry Install"))
         self._cancel_btn.setText("Not Now" if self._startup_prompt else "Close")
+        _fit_dialog_to_contents(self)
 
     def _on_cancel_clicked(self) -> None:
         if self._worker is not None and self._worker.isRunning():
@@ -652,6 +695,7 @@ class QwenVoiceDesignDialog(QDialog):
 
         title = QLabel("Design a custom voice (Qwen3-TTS)")
         title.setObjectName("dialogTitle")
+        title.setWordWrap(True)
         ly.addWidget(title)
 
         intro = QLabel(
@@ -693,6 +737,8 @@ class QwenVoiceDesignDialog(QDialog):
         lang_lbl.setObjectName("dialogFieldLabel")
         lang_col.addWidget(lang_lbl)
         self._lang_combo = QComboBox()
+        self._lang_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._lang_combo.setMinimumContentsLength(10)
         for loc, (_lang_name, label) in qwen3_tts.LANGUAGES.items():
             self._lang_combo.addItem(label, userData=loc)
         lang_col.addWidget(self._lang_combo)
@@ -742,7 +788,11 @@ class QwenVoiceDesignDialog(QDialog):
         ly.addLayout(btns)
 
         self._apply_template()
-        self.adjustSize()
+        _fit_dialog_to_contents(self)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        _fit_dialog_to_contents(self)
 
     def _apply_template(self) -> None:
         data = self._template_combo.currentData()
@@ -821,6 +871,7 @@ class EngineHubDialog(QDialog):
 
         title = QLabel("Speech engines")
         title.setObjectName("dialogTitle")
+        title.setWordWrap(True)
         ly.addWidget(title)
 
         intro = QLabel(
@@ -869,14 +920,30 @@ class EngineHubDialog(QDialog):
         done_btn.clicked.connect(self.accept)
         foot.addWidget(done_btn)
         ly.addLayout(foot)
-        self.adjustSize()
+        _fit_dialog_to_contents(self)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        self._sync_table_action_metrics()
+        _fit_dialog_to_contents(self)
+
+    def _sync_table_action_metrics(self) -> None:
+        action_w = 100
+        row_h = 40
+        for r in range(self._table.rowCount()):
+            w = self._table.cellWidget(r, _HUB_ACTION)
+            if w is not None:
+                w.ensurePolished()
+                hint = w.sizeHint()
+                action_w = max(action_w, hint.width() + 32)
+                row_h = max(row_h, hint.height() + 10)
+        self._table.horizontalHeader().resizeSection(_HUB_ACTION, action_w)
+        self._table.verticalHeader().setDefaultSectionSize(row_h)
 
     def _populate(self) -> None:
         overviews = tts_engines.engine_overviews()
         self._table.setUpdatesEnabled(False)
         self._table.setRowCount(len(overviews))
-        action_w = 100
-        row_h = 40
 
         for r, eng in enumerate(overviews):
             name_item = QTableWidgetItem(eng.name)
@@ -895,14 +962,9 @@ class EngineHubDialog(QDialog):
             self._table.setItem(r, _HUB_STATUS, status_item)
 
             btn = self._action_widget(eng)
-            btn.ensurePolished()
-            hint = btn.sizeHint()
-            action_w = max(action_w, hint.width() + 32)
-            row_h = max(row_h, hint.height() + 10)
             self._table.setCellWidget(r, _HUB_ACTION, btn)
 
-        self._table.horizontalHeader().resizeSection(_HUB_ACTION, action_w)
-        self._table.verticalHeader().setDefaultSectionSize(row_h)
+        self._sync_table_action_metrics()
         self._table.setUpdatesEnabled(True)
 
     def _action_widget(self, eng: tts_engines.EngineOverview) -> QWidget:
